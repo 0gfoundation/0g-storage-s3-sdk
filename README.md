@@ -7,7 +7,7 @@ A comprehensive Go SDK for interacting with 0g Storage using S3-compatible API. 
 - **🔐 Authentication**: Full EIP-4361 SIWE compliance using [`github.com/spruceid/siwe-go`](https://github.com/spruceid/siwe-go)
 - **📤 File Upload**: AWS SDK-style upload client with progress monitoring
 - **⚡ 0g-Storage Integration**: Complete support for 0g-storage specific parameters
-- **💰 Fee Management**: Automatic gas fee estimation and validation
+- **💰 Smart Fee Management**: Automatic gas fee estimation with manual override option
 - **🔄 Dual Modes**: Both development (free) and production (paid) upload modes
 - **📊 Progress Tracking**: Real-time upload progress events
 - **🛡️ Production Ready**: Comprehensive error handling and validation
@@ -100,7 +100,8 @@ func main() {
         log.Fatal(err)
     }
 
-    fmt.Printf("Upload completed! TxHash: %s\n", result.TxHash)
+    fmt.Printf("Upload completed!\n")
+    fmt.Printf("Transaction Hashes: %v\n", result.TxHashes)
     fmt.Printf("Merkle Roots: %v\n", result.Roots)
     fmt.Printf("Upload Cost: %s wei\n", result.UploadCost)
 }
@@ -207,7 +208,7 @@ config := &client.UploadConfig{
     TaskSize:         10,                            // Task size
     FinalityRequired: false,                         // Wait for finality
     SkipTx:           true,                          // Skip blockchain tx (free mode)
-    Fee:              0.001,                         // Upload fee (ETH/tokens)
+    Fee:              0,                             // Upload fee (0 = auto-estimate)
     Nonce:            0,                             // Transaction nonce
     MaxGasPrice:      20000000000,                   // Max gas price (wei)
     NRetries:         3,                             // Retry attempts
@@ -249,11 +250,24 @@ config := &client.UploadConfig{
 ```go
 config := &client.UploadConfig{
     SkipTx:           false,  // Submit to blockchain (costs money)
-    Fee:              0.1,    // Must be >= estimated fee
+    Fee:              0,      // 0 = automatic fee estimation (recommended)
+    FinalityRequired: true,   // Wait for transaction finality
+    ExpectedReplica:  3,      // Higher replication for production
+}
+
+// Or specify minimum fee manually
+config := &client.UploadConfig{
+    SkipTx:           false,  // Submit to blockchain (costs money)
+    Fee:              0.1,    // Minimum fee in ETH (must be >= estimated fee)
     FinalityRequired: true,   // Wait for transaction finality
     ExpectedReplica:  3,      // Higher replication for production
 }
 ```
+
+**Fee Behavior:**
+- `Fee: 0` → Server automatically estimates optimal fee based on upload size and network conditions
+- `Fee: > 0` → Server validates provided fee meets estimated minimum, uses provided amount
+- Insufficient balance or fee below estimate → Upload rejected with error
 
 ### Progress Monitoring
 
@@ -319,7 +333,7 @@ func uploadFile() {
     // Success!
     fmt.Printf("✅ Upload successful!\n")
     fmt.Printf("Status: %s\n", result.Status)
-    fmt.Printf("Transaction Hash: %s\n", result.TxHash)
+    fmt.Printf("Transaction Hashes: %v\n", result.TxHashes)
     fmt.Printf("Data Size: %d bytes\n", result.DataSize)
     fmt.Printf("Upload Cost: %s wei\n", result.UploadCost)
     fmt.Printf("Merkle Roots: %v\n", result.Roots)
@@ -332,16 +346,50 @@ func uploadFile() {
 ```go
 type UploadResult struct {
     Status     string   // "success" or "pending"
-    TxHash     string   // Blockchain transaction hash
-    TxSeq      uint64   // Transaction sequence number
+    TxHashes   []string // Blockchain transaction hashes (one per root)
     Key        string   // Object key
     Bucket     string   // Bucket name
     DataSize   int64    // Size of uploaded data
     UploadCost string   // Cost in wei (as string)
-    Roots      []string // Merkle roots of uploaded fragments
+    Roots      []string // Merkle roots of uploaded fragments (one per txHash)
     ETag       string   // ETag header (comma-joined roots)
 }
 ```
+
+### Fee Estimation & Cost Management
+
+The SDK provides automatic fee estimation for optimal cost management:
+
+**Automatic Fee Estimation (Recommended)**
+```go
+config := &client.UploadConfig{
+    SkipTx: false,  // Enable blockchain transaction
+    Fee:    0,      // 0 = automatic estimation
+}
+// Server estimates optimal fee based on file size and network conditions
+```
+
+**Manual Fee Specification**
+```go
+config := &client.UploadConfig{
+    SkipTx: false,  // Enable blockchain transaction
+    Fee:    0.05,   // Minimum fee in ETH (must meet estimated requirement)
+}
+// Server validates fee meets minimum, uses provided amount
+```
+
+**Fee Validation Process:**
+1. Server estimates optimal fee using 0g-storage client
+2. If `Fee: 0` → Uses estimated fee automatically
+3. If `Fee: > 0` → Validates fee ≥ estimated fee
+4. Account balance checked before upload
+5. Fee deducted from account on successful upload
+
+**Cost Optimization Tips:**
+- Use `Fee: 0` for automatic optimization
+- Set `ExpectedReplica: 1` for development/testing
+- Set `ExpectedReplica: 3+` for production data safety
+- Use `SkipTx: true` for free development uploads
 
 ## API Reference
 
@@ -372,72 +420,6 @@ Executes the upload and returns the result.
 #### `upload.Abort() error`
 Cancels an ongoing upload.
 
-## Data Types
-
-### Authentication Types
-
-```go
-type Credentials struct {
-    AccessKeyID     string `json:"accessKeyId"`
-    SecretAccessKey string `json:"secretAccessKey"`
-    SessionToken    string `json:"sessionToken"`
-}
-
-type VerifySignResult struct {
-    Credentials
-    Expiration   int64  `json:"expiration"`
-    AccessBucket string `json:"accessBucket"`
-    FolderPath   string `json:"folderPath"`
-    Token        string `json:"token"`
-}
-
-type GetNonceResponse struct {
-    Nonce string `json:"nonce"`
-}
-```
-
-### Upload Types
-
-```go
-type UploadParams struct {
-    Bucket string    // S3 bucket name
-    Key    string    // S3 object key  
-    Body   io.Reader // Data to upload
-}
-
-type UploadProgress struct {
-    Loaded int64 // Bytes uploaded so far
-    Total  int64 // Total bytes to upload
-    Part   int   // Current part number
-}
-```
-
-## Error Handling
-
-All SDK methods return errors that should be properly handled:
-
-```go
-result, err := c.Auth.VerifySignature(message, signature)
-if err != nil {
-    // Handle the error appropriately
-    log.Printf("Authentication failed: %v", err)
-    return
-}
-
-upload := client.NewUpload(baseURL, params, options)
-result, err := upload.Done()
-if err != nil {
-    // Handle upload errors
-    fmt.Printf("Upload failed: %v\n", err)
-    return
-}
-```
-
-Common error scenarios:
-- **Authentication**: Invalid signatures, expired nonces
-- **Upload**: Network issues, insufficient balance, invalid configuration
-- **Server**: HTTP 4xx/5xx status codes, service unavailable
-
 ## Header Mapping
 
 The SDK automatically maps upload configuration to HTTP headers:
@@ -447,7 +429,7 @@ The SDK automatically maps upload configuration to HTTP headers:
 | Tags | X-0g-Tags | Transaction tags |
 | ExpectedReplica | X-0g-Expected-Replica | Number of replicas |
 | SkipTx | X-0g-Skip-Tx | Skip blockchain transaction |
-| Fee | X-0g-Fee | Upload fee amount |
+| Fee | X-0g-Fee | Upload fee (0 = auto-estimate, >0 = minimum fee) |
 | Indexer | X-0g-Indexer | Indexer service URL |
 | FinalityRequired | X-0g-Finality-Required | Wait for finality |
 | FragmentSize | X-0g-Fragment-Size | Fragment size in bytes |

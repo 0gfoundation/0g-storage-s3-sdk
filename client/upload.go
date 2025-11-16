@@ -48,13 +48,12 @@ type UploadProgress struct {
 // UploadResult represents the result of an upload operation
 type UploadResult struct {
 	Status     string   `json:"status"`     // "success" or "pending"
-	TxHash     string   `json:"txHash"`     // transaction hash from SubmitLogEntry
-	TxSeq      uint64   `json:"txSeq"`      // transaction sequence number
+	TxHashes   []string `json:"txHashes"`   // transaction hashes from SubmitLogEntry (one per root)
 	Key        string   `json:"key"`        // object key
 	Bucket     string   `json:"bucket"`     // bucket name
 	DataSize   int64    `json:"dataSize"`   // size of data uploaded
 	UploadCost string   `json:"uploadCost"` // cost in wei as string
-	Roots      []string `json:"roots"`      // merkle roots of uploaded fragments
+	Roots      []string `json:"roots"`      // merkle roots of uploaded fragments (one per txHash)
 	ETag       string   `json:"etag"`       // ETag header value (comma-joined roots)
 }
 

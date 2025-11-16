@@ -79,7 +79,7 @@ func main() {
 	// Display results
 	fmt.Printf("Upload completed successfully!\n")
 	fmt.Printf("Status: %s\n", result.Status)
-	fmt.Printf("Transaction Hash: %s\n", result.TxHash)
+	fmt.Printf("Transaction Hashes: %v\n", result.TxHashes)
 	fmt.Printf("Bucket: %s\n", result.Bucket)
 	fmt.Printf("Key: %s\n", result.Key)
 	fmt.Printf("Data Size: %d bytes\n", result.DataSize)
