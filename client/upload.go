@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/go-resty/resty/v2"
@@ -69,6 +70,7 @@ type Upload struct {
 	mu           sync.RWMutex
 	ctx          context.Context
 	cancel       context.CancelFunc
+	contentType  string // MIME type for the upload
 }
 
 // UploadOptions represents options for creating an Upload
@@ -178,6 +180,11 @@ func (u *Upload) performUpload() {
 		req.SetHeader("Authorization", fmt.Sprintf("Bearer %s", u.credentials.SessionToken))
 	}
 
+	// Set Content-Type if specified
+	if u.contentType != "" {
+		req.SetHeader("Content-Type", u.contentType)
+	}
+
 	// Set 0g-storage specific headers
 	u.setUploadHeaders(req)
 
@@ -279,4 +286,89 @@ func getDefaultUploadConfig() *UploadConfig {
 		Timeout:          0,
 		Indexer:          "https://indexer-storage-turbo.0g.ai",
 	}
+}
+
+// BucketClient represents a client with credentials for bucket operations (TypeScript SDK style)
+type BucketClient struct {
+	credentials *Credentials
+	endpoint    string
+	bucket      string // extracted from endpoint or set explicitly
+}
+
+// BucketClientConfig represents the configuration for creating a BucketClient
+type BucketClientConfig struct {
+	AccessKeyID     string `json:"accessKeyId"`
+	SecretAccessKey string `json:"secretAccessKey"`
+	SessionToken    string `json:"sessionToken"`
+	Endpoint        string `json:"endpoint"`
+}
+
+// BucketUploadParams represents upload parameters matching TypeScript SDK
+type BucketUploadParams struct {
+	Key         string    `json:"Key"`         // S3 object key (required)
+	Body        io.Reader `json:"-"`           // Data to upload (required)
+	ContentType string    `json:"ContentType"` // MIME type (optional)
+}
+
+// NewBucketClient creates a new BucketClient instance (TypeScript SDK style)
+func NewBucketClient(config BucketClientConfig) *BucketClient {
+	credentials := &Credentials{
+		AccessKeyID:     config.AccessKeyID,
+		SecretAccessKey: config.SecretAccessKey,
+		SessionToken:    config.SessionToken,
+	}
+
+	// Extract bucket from endpoint if it follows pattern
+	bucket := extractBucketFromEndpoint(config.Endpoint)
+
+	return &BucketClient{
+		credentials: credentials,
+		endpoint:    config.Endpoint,
+		bucket:      bucket,
+	}
+}
+
+// Upload creates an upload operation (TypeScript SDK style)
+func (bc *BucketClient) Upload(params BucketUploadParams) *Upload {
+	// Create upload params
+	uploadParams := UploadParams{
+		Bucket: bc.bucket,
+		Key:    params.Key,
+		Body:   params.Body,
+	}
+
+	// Create upload options with credentials and default config
+	options := &UploadOptions{
+		Credentials: bc.credentials,
+		Config:      getDefaultUploadConfig(),
+	}
+
+	// Create upload instance
+	upload := NewUpload(bc.endpoint, uploadParams, options)
+
+	// Set content type if provided
+	if params.ContentType != "" {
+		upload.contentType = params.ContentType
+	}
+
+	return upload
+}
+
+// extractBucketFromEndpoint attempts to extract bucket name from endpoint
+// This is a simple implementation - may need adjustment based on actual endpoint format
+func extractBucketFromEndpoint(endpoint string) string {
+	// Remove protocol
+	if strings.HasPrefix(endpoint, "https://") {
+		endpoint = strings.TrimPrefix(endpoint, "https://")
+	} else if strings.HasPrefix(endpoint, "http://") {
+		endpoint = strings.TrimPrefix(endpoint, "http://")
+	}
+
+	// Extract first part as bucket name
+	parts := strings.Split(endpoint, ".")
+	if len(parts) > 0 {
+		return parts[0]
+	}
+
+	return "default-bucket"
 }
