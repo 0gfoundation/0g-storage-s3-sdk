@@ -2,9 +2,11 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strconv"
+	"time"
 
 	"github.com/go-resty/resty/v2"
 )
@@ -44,6 +46,7 @@ type PutObjectInput struct {
 	Key         *string   `json:"key"`         // S3 object key (required)
 	Body        io.Reader `json:"-"`           // Data to upload (required)
 	ContentType *string   `json:"contentType"` // MIME type (optional)
+	RequestID   *string   `json:"requestId"`   // X-Request-Id for idempotency (optional)
 }
 
 // UploadResult represents the result of an upload operation
@@ -57,6 +60,15 @@ type UploadResult struct {
 	Roots      []string `json:"roots"`      // merkle roots of uploaded fragments (one per txHash)
 	ETag       string   `json:"etag"`       // ETag header value (comma-joined roots)
 	Location   string   `json:"location"`   // S3-compatible location URL
+}
+
+// UploadJobResponse represents the async upload job response.
+type UploadJobResponse struct {
+	JobID  string       `json:"job_id"`
+	Status string       `json:"status"`
+	Error  string       `json:"error,omitempty"`
+	Result UploadResult `json:"result,omitempty"`
+	ETag   string       `json:"etag,omitempty"`
 }
 
 // S3Client represents the 0g-storage S3 client (AWS SDK-style)
@@ -92,16 +104,39 @@ func NewFromConfig(cfg Config) *S3Client {
 	}
 }
 
-// PutObject uploads an object to 0g-storage (AWS SDK-style)
+// Upload uploads an object to 0g-storage and polls until completion.
 func (s *S3Client) Upload(ctx context.Context, input *PutObjectInput) (*UploadResult, error) {
+	result, jobID, err := s.submitUpload(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	if jobID != "" {
+		return s.PollUpload(ctx, jobID)
+	}
+	return result, nil
+}
+
+// UploadAsync submits an upload and returns a job ID without polling.
+func (s *S3Client) UploadAsync(ctx context.Context, input *PutObjectInput) (string, error) {
+	_, jobID, err := s.submitUpload(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	if jobID == "" {
+		return "", fmt.Errorf("upload completed synchronously")
+	}
+	return jobID, nil
+}
+
+func (s *S3Client) submitUpload(ctx context.Context, input *PutObjectInput) (*UploadResult, string, error) {
 	if input.Bucket == nil || input.Key == nil || input.Body == nil {
-		return nil, fmt.Errorf("bucket, key, and body are required")
+		return nil, "", fmt.Errorf("bucket, key, and body are required")
 	}
 
 	// Read the body to get size for progress tracking
 	data, err := io.ReadAll(input.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read upload body: %w", err)
+		return nil, "", fmt.Errorf("failed to read upload body: %w", err)
 	}
 
 	// Create the upload request
@@ -122,6 +157,9 @@ func (s *S3Client) Upload(ctx context.Context, input *PutObjectInput) (*UploadRe
 	if input.ContentType != nil && *input.ContentType != "" {
 		req.SetHeader("Content-Type", *input.ContentType)
 	}
+	if input.RequestID != nil && *input.RequestID != "" {
+		req.SetHeader("X-Request-Id", *input.RequestID)
+	}
 
 	// Set 0g-storage specific headers
 	s.setUploadHeaders(req)
@@ -129,17 +167,28 @@ func (s *S3Client) Upload(ctx context.Context, input *PutObjectInput) (*UploadRe
 	// Perform the upload using PUT to localhost:8080
 	resp, err := req.Put("http://localhost:8080" + endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("upload request failed: %w", err)
+		return nil, "", fmt.Errorf("upload request failed: %w", err)
 	}
 
 	if resp.StatusCode() >= 400 {
-		return nil, fmt.Errorf("upload failed with status %d: %s", resp.StatusCode(), resp.String())
+		return nil, "", fmt.Errorf("upload failed with status %d: %s", resp.StatusCode(), resp.String())
+	}
+
+	if resp.StatusCode() == 202 {
+		var job UploadJobResponse
+		if err := json.Unmarshal(resp.Body(), &job); err != nil {
+			return nil, "", fmt.Errorf("failed to parse upload job response: %w", err)
+		}
+		if job.JobID == "" {
+			return nil, "", fmt.Errorf("upload job response missing job_id")
+		}
+		return nil, job.JobID, nil
 	}
 
 	// Parse result
 	result := resp.Result().(*UploadResult)
 	if result == nil {
-		return nil, fmt.Errorf("failed to parse upload response")
+		return nil, "", fmt.Errorf("failed to parse upload response")
 	}
 
 	// Set AWS-compatible fields
@@ -149,7 +198,59 @@ func (s *S3Client) Upload(ctx context.Context, input *PutObjectInput) (*UploadRe
 	result.DataSize = int64(len(data))
 	result.Location = fmt.Sprintf("http://localhost:8080/%s/%s", *input.Bucket, *input.Key)
 
-	return result, nil
+	return result, "", nil
+}
+
+// PollUpload polls a previously submitted upload job.
+func (s *S3Client) PollUpload(ctx context.Context, jobID string) (*UploadResult, error) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("upload polling canceled: %w", ctx.Err())
+		case <-ticker.C:
+			resp, err := s.httpClient.client.R().
+				SetContext(ctx).
+				Get(s.endpoint + "/api/uploads/" + jobID)
+			if err != nil {
+				return nil, fmt.Errorf("upload status request failed: %w", err)
+			}
+			if resp.StatusCode() >= 400 {
+				return nil, fmt.Errorf("upload status failed with status %d: %s", resp.StatusCode(), resp.String())
+			}
+
+			var job UploadJobResponse
+			if err := json.Unmarshal(resp.Body(), &job); err != nil {
+				return nil, fmt.Errorf("failed to parse upload status response: %w", err)
+			}
+
+			switch job.Status {
+			case "running":
+				continue
+			case "failed":
+				if job.Error == "" {
+					return nil, fmt.Errorf("upload failed")
+				}
+				return nil, fmt.Errorf("upload failed: %s", job.Error)
+			case "success":
+				result := job.Result
+				if result.Key == "" {
+					return nil, fmt.Errorf("upload job missing result")
+				}
+				if result.ETag == "" && job.ETag != "" {
+					result.ETag = job.ETag
+				}
+				if result.Key != "" && result.Bucket != "" {
+					result.Location = fmt.Sprintf("http://localhost:8080/%s/%s", result.Bucket, result.Key)
+				}
+				return &result, nil
+			default:
+				return nil, fmt.Errorf("unknown upload status: %s", job.Status)
+			}
+		}
+	}
 }
 
 // setUploadHeaders sets the 0g-storage specific headers
@@ -205,7 +306,7 @@ func getDefaultUploadConfig() *UploadConfig {
 		ExpectedReplica:  1,
 		TaskSize:         10,
 		FinalityRequired: false,
-		SkipTx:           true,
+		SkipTx:           false,
 		Fee:              0.0,
 		Nonce:            0,
 		MaxGasPrice:      0,

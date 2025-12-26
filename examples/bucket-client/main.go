@@ -7,13 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/0gfoundation/0g-storage-s3-sdk/client"
 )
 
 func main() {
 	// -------- SETTINGS (edit these) --------
-	bucket := ""
+	bucket := "bucket"
 	region := "us-east-1"
 	localFile := "examples/bucket-client/test-file.txt"
 	objectKey := filepath.Base(localFile)
@@ -46,7 +47,9 @@ func main() {
 	fmt.Println("Uploading to 0G Storage...")
 
 	// 5) Upload the file (AWS SDK-style)
-	result, err := zgClient.Upload(context.Background(), &client.PutObjectInput{
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	jobID, err := zgClient.UploadAsync(ctx, &client.PutObjectInput{
 		Bucket: &bucket,
 		Key:    &objectKey,
 		Body:   strings.NewReader(string(fileBuffer)),
@@ -54,6 +57,13 @@ func main() {
 
 	if err != nil {
 		log.Fatalf("failed to upload file: %v", err)
+	}
+
+	fmt.Printf("Upload submitted! Job ID: %s\n", jobID)
+	fmt.Println("Polling upload status...")
+	result, err := zgClient.PollUpload(ctx, jobID)
+	if err != nil {
+		log.Fatalf("failed to poll upload status: %v", err)
 	}
 
 	fmt.Println("Upload success!")
