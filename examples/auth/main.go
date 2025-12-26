@@ -32,7 +32,7 @@ func signMessage(message string, privateKey *ecdsa.PrivateKey) (string, error) {
 func createTestWallet() (*ecdsa.PrivateKey, string, error) {
 	// Example private key - NEVER use this in production!
 	// This is a test key from common Ethereum test suites
-	privateKeyHex := "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+	privateKeyHex := ""
 
 	privateKey, err := crypto.HexToECDSA(privateKeyHex)
 	if err != nil {

@@ -1,66 +1,61 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
-	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/0gfoundation/0g-storage-s3-sdk/client"
 )
 
 func main() {
-	// Example matching the TypeScript SDK pattern exactly
+	// -------- SETTINGS (edit these) --------
+	bucket := ""
+	region := "us-east-1"
+	localFile := "examples/bucket-client/test-file.txt"
+	objectKey := filepath.Base(localFile)
+	//----------------------------------------
 
-	// --- Step 1: Setup credentials (from auth process) ---
-	verifyResult := struct {
-		accessKeyId     string
-		secretAccessKey string
-		sessionToken    string
-		folderPath      string
-	}{
-		accessKeyId:     "AKIA...",
-		secretAccessKey: "secret...",
-		sessionToken:    "token...",
-		folderPath:      "uploads",
+	// 1) Load credentials from auth process (equivalent to AWS_ACCESS_KEY_ID, etc.)
+	credentials := &client.Credentials{
+		AccessKeyID:     "",
+		SecretAccessKey: "",
+		SessionToken:    "",
 	}
 
-	// --- Step 2: Create BucketClient ---
-	bucketCli := client.NewBucketClient(client.BucketClientConfig{
-		AccessKeyID:     verifyResult.accessKeyId,
-		SecretAccessKey: verifyResult.secretAccessKey,
-		SessionToken:    verifyResult.sessionToken,
-		Endpoint:        "http://localhost:8080", // main endpoint
+	// 2) Create config (AWS SDK-style)
+	cfg := client.Config{
+		Credentials: credentials,
+		Region:      region,
+		Endpoint:    "http://localhost:8080", // 0g-storage server endpoint
+		Config:      nil,                     // Use default 0g-storage config
+	}
+
+	// 3) Create S3 Compatible 0G Storage client
+	zgClient := client.NewFromConfig(cfg)
+
+	// 4) Read the file
+	fileBuffer, err := os.ReadFile(localFile)
+	if err != nil {
+		log.Fatalf("failed to read file: %v", err)
+	}
+
+	fmt.Println("Uploading to 0G Storage...")
+
+	// 5) Upload the file (AWS SDK-style)
+	result, err := zgClient.Upload(context.Background(), &client.PutObjectInput{
+		Bucket: &bucket,
+		Key:    &objectKey,
+		Body:   strings.NewReader(string(fileBuffer)),
 	})
 
-	// --- Step 3: Upload file ---
-	filePath := "./test-file.txt"
-	fileBuffer, err := os.ReadFile(filePath)
 	if err != nil {
-		log.Fatalf("Failed to read file: %v", err)
-	}
-	fileName := path.Base(filePath)
-	key := fmt.Sprintf("%s/%s", verifyResult.folderPath, fileName)
-
-	fmt.Printf("Uploading %s to bucket path: %s\n", fileName, key)
-
-	// Create upload with TypeScript SDK-style parameters
-	uploadResult := bucketCli.Upload(client.BucketUploadParams{
-		Key:         key,
-		Body:        strings.NewReader(string(fileBuffer)),
-		ContentType: "text/plain",
-	})
-
-	// Execute upload and get response (matches TypeScript SDK pattern)
-	response, err := uploadResult.Done()
-	if err != nil {
-		log.Fatalf("Upload failed: %v", err)
+		log.Fatalf("failed to upload file: %v", err)
 	}
 
-	// Display results
-	fmt.Printf("Upload completed successfully!\n")
-	fmt.Printf("Status: %s\n", response.Status)
-	fmt.Printf("Key: %s\n", response.Key)
-	fmt.Printf("ETag: %s\n", response.ETag)
+	fmt.Println("Upload success!")
+	fmt.Println("Result: ", result)
 }

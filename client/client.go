@@ -15,19 +15,3 @@ func New(baseURL string) *Client {
 		SIWEUtils: NewSIWEUtils(),
 	}
 }
-
-// Upload creates a new Upload instance for uploading objects to 0g-storage
-// This provides a convenient way to create uploads directly from the client
-func (c *Client) Upload(params UploadParams, options *UploadOptions) *Upload {
-	return NewUpload(c.BaseURL, params, options)
-}
-
-// NewBucket creates a new BucketClient instance (TypeScript SDK style)
-// This provides the same API as the TypeScript SDK for bucket operations
-func (c *Client) NewBucket(config BucketClientConfig) *BucketClient {
-	// If endpoint is not provided, use the client's base URL
-	if config.Endpoint == "" {
-		config.Endpoint = c.BaseURL
-	}
-	return NewBucketClient(config)
-}
