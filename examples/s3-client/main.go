@@ -12,12 +12,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
+// s3 client for coomparison
 func main() {
 	// -------- EDIT THESE --------
-	bucket    := ""
-	region    := "us-west-2"
+	bucket := ""
+	region := "us-west-2"
 	localFile := "examples/bucket-client/test-file.txt"
-	key       := filepath.Base(localFile) // object key in bucket
+	key := filepath.Base(localFile) // object key in bucket
 	// ----------------------------
 
 	// Load AWS config (reads env/credentials file)
@@ -51,7 +52,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("upload failed: %v", err)
 	}
-
 
 	fmt.Println("Upload success!")
 	fmt.Println("Result: ", result)

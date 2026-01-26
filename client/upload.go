@@ -27,6 +27,7 @@ type UploadConfig struct {
 	TaskSize         uint    `json:"taskSize"`         // X-0g-Task-Size (default: 10)
 	FinalityRequired bool    `json:"finalityRequired"` // X-0g-Finality-Required (default: false)
 	SkipTx           bool    `json:"skipTx"`           // X-0g-Skip-Tx (default: true)
+	FastMode         bool    `json:"fastMode"`         // X-0g-Fast-Mode (default: true)
 	Fee              float64 `json:"fee"`              // X-0g-Fee (default: 0)
 	Nonce            uint    `json:"nonce"`            // X-0g-Nonce (default: 0)
 	MaxGasPrice      uint    `json:"maxGasPrice"`      // X-0g-Max-Gas-Price (default: 0)
@@ -285,6 +286,7 @@ func (s *S3Client) setUploadHeaders(req *resty.Request) {
 		req.SetHeader("X-0g-Method", s.config.Method)
 	}
 	req.SetHeader("X-0g-Full-Trusted", strconv.FormatBool(s.config.FullTrusted))
+	req.SetHeader("X-0g-Fast-Mode", strconv.FormatBool(s.config.FastMode))
 	if s.config.FragmentSize > 0 {
 		req.SetHeader("X-0g-Fragment-Size", strconv.FormatInt(s.config.FragmentSize, 10))
 	}
@@ -305,8 +307,9 @@ func getDefaultUploadConfig() *UploadConfig {
 		Tags:             "0x",
 		ExpectedReplica:  1,
 		TaskSize:         10,
-		FinalityRequired: false,
-		SkipTx:           false,
+		FinalityRequired: true,
+		SkipTx:           true,
+		FastMode:         true,
 		Fee:              0.0,
 		Nonce:            0,
 		MaxGasPrice:      0,

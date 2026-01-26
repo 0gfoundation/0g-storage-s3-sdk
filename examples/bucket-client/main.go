@@ -14,7 +14,7 @@ import (
 
 func main() {
 	// -------- SETTINGS (edit these) --------
-	bucket := "bucket"
+	bucket := ""
 	region := "us-east-1"
 	localFile := "examples/bucket-client/test-file.txt"
 	objectKey := filepath.Base(localFile)
