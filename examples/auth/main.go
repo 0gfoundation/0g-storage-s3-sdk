@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"fmt"
 	"log"
+	"math/big"
+	"os"
 
 	"github.com/0gfoundation/0g-storage-s3-sdk/client"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -32,7 +35,10 @@ func signMessage(message string, privateKey *ecdsa.PrivateKey) (string, error) {
 func createTestWallet() (*ecdsa.PrivateKey, string, error) {
 	// Example private key - NEVER use this in production!
 	// This is a test key from common Ethereum test suites
-	privateKeyHex := ""
+	privateKeyHex := os.Getenv("PRIVATE_KEY")
+	if privateKeyHex == "" {
+		return nil, "", fmt.Errorf("PRIVATE_KEY is not set")
+	}
 
 	privateKey, err := crypto.HexToECDSA(privateKeyHex)
 	if err != nil {
@@ -45,9 +51,17 @@ func createTestWallet() (*ecdsa.PrivateKey, string, error) {
 	return privateKey, address, nil
 }
 
+func getEnv(key, defaultValue string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return defaultValue
+}
+
 func main() {
 	// Create a new client
-	c := client.New("http://localhost:8080")
+	serverEndpoint := getEnv("STORAGE_SERVER_ENDPOINT", "http://localhost:8080")
+	c := client.New(serverEndpoint)
 
 	fmt.Println("=== 0G Storage S3 Authentication Example ===")
 	fmt.Println("⚠️  WARNING: This example uses a test private key - DO NOT use in production!")
@@ -59,6 +73,23 @@ func main() {
 		log.Fatalf("Failed to create test wallet: %v", err)
 	}
 	fmt.Printf("   ✓ Test wallet address: %s\n", address)
+
+	// Optional: fund payment vault for uploads (testnet)
+	rpcURL := getEnv("RPC_URL", "")
+	privateKeyHex := getEnv("PRIVATE_KEY", "")
+	vaultAddress := getEnv("PAYMENT_VAULT_ADDRESS", "")
+	fundAmountWei := "" // set when running this script
+	if rpcURL != "" && privateKeyHex != "" && fundAmountWei != "" {
+		amountWei, ok := new(big.Int).SetString(fundAmountWei, 10)
+		if !ok {
+			log.Fatalf("Invalid FUND_AMOUNT_WEI: %s", fundAmountWei)
+		}
+		txHash, err := client.FundPaymentVault(context.Background(), rpcURL, privateKeyHex, vaultAddress, address, amountWei)
+		if err != nil {
+			log.Fatalf("Failed to fund payment vault: %v", err)
+		}
+		fmt.Printf("   ✓ Payment vault funded, tx: %s\n", txHash.Hex())
+	}
 
 	// Step 1: Get a nonce for signing
 	fmt.Println("\n1. Getting nonce from server...")

@@ -12,27 +12,34 @@ import (
 	"github.com/0gfoundation/0g-storage-s3-sdk/client"
 )
 
+func getEnv(key, defaultValue string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return defaultValue
+}
+
 func main() {
 	// -------- SETTINGS (edit these) --------
-	bucket := ""
-	region := "us-east-1"
-	localFile := "examples/bucket-client/test-file.txt"
+	bucket := getEnv("BUCKET", "")
+	region := getEnv("REGION", "us-east-1")
+	localFile := "examples/bucket-client/test-file.txt" // set when running this script
 	objectKey := filepath.Base(localFile)
 	//----------------------------------------
 
 	// 1) Load credentials from auth process (equivalent to AWS_ACCESS_KEY_ID, etc.)
 	credentials := &client.Credentials{
-		AccessKeyID:     "",
-		SecretAccessKey: "",
-		SessionToken:    "",
+		AccessKeyID:     getEnv("ACCESS_KEY_ID", ""),
+		SecretAccessKey: getEnv("SECRET_ACCESS_KEY", ""),
+		SessionToken:    getEnv("SESSION_TOKEN", ""),
 	}
 
 	// 2) Create config (AWS SDK-style)
 	cfg := client.Config{
 		Credentials: credentials,
 		Region:      region,
-		Endpoint:    "http://localhost:8080", // 0g-storage server endpoint
-		Config:      nil,                     // Use default 0g-storage config
+		Endpoint:    getEnv("STORAGE_SERVER_ENDPOINT", "http://localhost:8080"), // 0g-storage server endpoint
+		Config:      nil,                                                        // Use default 0g-storage config
 	}
 
 	// 3) Create S3 Compatible 0G Storage client

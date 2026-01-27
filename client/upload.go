@@ -165,8 +165,8 @@ func (s *S3Client) submitUpload(ctx context.Context, input *PutObjectInput) (*Up
 	// Set 0g-storage specific headers
 	s.setUploadHeaders(req)
 
-	// Perform the upload using PUT to localhost:8080
-	resp, err := req.Put("http://localhost:8080" + endpoint)
+	// Perform the upload using configured endpoint
+	resp, err := req.Put(s.endpoint + endpoint)
 	if err != nil {
 		return nil, "", fmt.Errorf("upload request failed: %w", err)
 	}
@@ -197,7 +197,7 @@ func (s *S3Client) submitUpload(ctx context.Context, input *PutObjectInput) (*Up
 	result.Key = *input.Key
 	result.Bucket = *input.Bucket
 	result.DataSize = int64(len(data))
-	result.Location = fmt.Sprintf("http://localhost:8080/%s/%s", *input.Bucket, *input.Key)
+	result.Location = fmt.Sprintf("%s/%s/%s", s.endpoint, *input.Bucket, *input.Key)
 
 	return result, "", nil
 }

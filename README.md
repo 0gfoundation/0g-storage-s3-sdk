@@ -66,6 +66,10 @@ func main() {
 }
 ```
 
+For the examples, you can use a single `.env` file (see `.env.example`) to set:
+`STORAGE_SERVER_ENDPOINT`, `RPC_URL`, `PAYMENT_VAULT_ADDRESS`, `PRIVATE_KEY`,
+`ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`, `SESSION_TOKEN`, `BUCKET`, and `REGION`.
+
 ### 2. Upload Files
 
 After authentication, use the AWS SDK-style API for uploads:
@@ -127,6 +131,40 @@ func main() {
     fmt.Printf("ETag: %s\n", result.ETag)
     fmt.Printf("Transaction Hashes: %v\n", result.TxHashes)
 }
+```
+
+### 3. Fund the Payment Vault (Testnet)
+
+Paid uploads require a funded payment vault balance. The testnet PaymentVault contract address is:
+
+```
+0x45f64a8b2eF0dD7A534EE401ca414E5407645247
+```
+
+Mainnet contract address: not available yet.
+
+Contract method:
+```
+depositFor(address user) payable
+```
+
+Go helper (same as `examples/auth/main.go`):
+
+```go
+const paymentVaultAddress = "0x45f64a8b2eF0dD7A534EE401ca414E5407645247"
+
+txHash, err := client.FundPaymentVault(
+	context.Background(),
+	"https://rpc.0g.ai",
+	"your-private-key-hex",  // wallet to pay the funding
+	paymentVaultAddress,
+	"address-to-fund-to",  // can be a different eoa
+	big.NewInt(1_000_000_000_000_000), // 0.001 ETH in wei
+)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println("funded tx:", txHash.Hex())
 ```
 
 ## Configuration Options
