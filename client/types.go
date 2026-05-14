@@ -1,35 +1,22 @@
 package client
 
 import (
-	"github.com/spruceid/siwe-go"
+	"github.com/ethereum/go-ethereum/common"
 )
 
-// Credentials represents AWS-style credentials
+// Credentials are the S3 access keys returned by Signup. Use them
+// with NewS3Client (or any standard AWS S3 SDK) to access the
+// gateway's S3 endpoints.
 type Credentials struct {
-	AccessKeyID     string `json:"accessKeyId"`
-	SecretAccessKey string `json:"secretAccessKey"`
-	SessionToken    string `json:"sessionToken"`
+	AccessKeyID     string
+	SecretAccessKey string
 }
 
-// VerifySignResult represents the result from signature verification
-type VerifySignResult struct {
+// SignupResult is the full response from a successful Signup call.
+type SignupResult struct {
+	StreamID                common.Hash
+	ServerID                uint
+	EndpointURL             string         // S3 endpoint to point an S3 client at
+	ServerDataWalletAddress common.Address // the gateway wallet the user GRANTed
 	Credentials
-	Expiration   int64  `json:"expiration"`
-	AccessBucket string `json:"accessBucket"`
-	FolderPath   string `json:"folderPath"`
-	Token        string `json:"token"`
 }
-
-// GetNonceResponse represents response for getNonce endpoint
-type GetNonceResponse struct {
-	Nonce string `json:"nonce"`
-}
-
-// AuthRequest represents the auth request with message text and signature
-type AuthRequest struct {
-	Message   string `json:"message"`
-	Signature string `json:"signature"`
-}
-
-// SIWEMessage is an alias for the standard SIWE message type
-type SIWEMessage = siwe.Message
