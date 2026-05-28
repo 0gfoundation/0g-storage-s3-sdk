@@ -25,10 +25,35 @@ import (
 // hasn't observed the user's GRANT_WRITER_ROLE Flow tx granting writer
 // authority to the gateway's server data wallet.
 //
-// The caller must (a) ensure their wallet has GRANTed the gateway's
-// data wallet on this stream (typically via the 0g-cli or the
-// 0g-storage-client Go SDK's kv.Batcher), then (b) call Signup again.
+// On 425 the gateway also surfaces the stream's owning server and that
+// server's data wallet; callers should use `errors.As` against
+// `*GrantNotYetObservedError` to recover those values, submit a
+// GRANT_WRITER_ROLE tx (see Grant), and call Signup again.
 var ErrGrantNotYetObserved = errors.New("grant_not_yet_observed: the gateway has not observed the GRANT_WRITER_ROLE tx; submit one for the stream then retry")
+
+// GrantNotYetObservedError carries the gateway-supplied context that
+// the caller needs to perform the GRANT_WRITER_ROLE step:
+//
+//   - StreamID: the sticky stream id resolved by the gateway (may
+//     differ from what the caller submitted if the account was
+//     previously assigned a different streamId).
+//   - ServerDataWalletAddress: the EOA the caller must grant writer
+//     authority to. This is the gateway's data wallet, not the
+//     router's provider wallet.
+//
+// Errors.Is matches ErrGrantNotYetObserved so existing callers that
+// only sentinel-check keep working.
+type GrantNotYetObservedError struct {
+	StreamID                common.Hash
+	ServerDataWalletAddress common.Address
+}
+
+func (e *GrantNotYetObservedError) Error() string {
+	return fmt.Sprintf("%s (stream=%s server_data_wallet=%s)",
+		ErrGrantNotYetObserved, e.StreamID.Hex(), e.ServerDataWalletAddress.Hex())
+}
+
+func (e *GrantNotYetObservedError) Unwrap() error { return ErrGrantNotYetObserved }
 
 // SignupParams configures a Signup call.
 type SignupParams struct {
@@ -106,18 +131,20 @@ func Signup(ctx context.Context, p SignupParams) (*SignupResult, error) {
 
 	url := p.GatewayURL + "/api/auth/signup"
 
+	var lastTooEarly *GrantNotYetObservedError
 	for attempt := 0; attempt <= p.MaxRetries; attempt++ {
-		result, retryAfter, retry, err := doSignup(ctx, httpClient, url, body)
+		att, err := doSignup(ctx, httpClient, url, body)
 		if err != nil {
 			return nil, err
 		}
-		if !retry {
-			return result, nil
+		if att.result != nil {
+			return att.result, nil
 		}
+		lastTooEarly = att.tooEarly
 		if attempt == p.MaxRetries {
 			break
 		}
-		wait := retryAfter
+		wait := att.retryAfter
 		if wait <= 0 {
 			wait = p.RetryInterval
 		}
@@ -126,6 +153,9 @@ func Signup(ctx context.Context, p SignupParams) (*SignupResult, error) {
 			return nil, ctx.Err()
 		case <-time.After(wait):
 		}
+	}
+	if lastTooEarly != nil {
+		return nil, lastTooEarly
 	}
 	return nil, ErrGrantNotYetObserved
 }
@@ -146,20 +176,25 @@ func validateSignupParams(p SignupParams) error {
 	return nil
 }
 
-// doSignup performs one POST attempt. Returns (result, retryAfter,
-// retry?, err). retry=true means 425 and the caller should sleep
-// retryAfter and try again; retry=false with result!=nil is success;
-// err is for non-recoverable failures (bad request, 5xx, network).
-func doSignup(ctx context.Context, hc *http.Client, url string, body []byte) (*SignupResult, time.Duration, bool, error) {
+// signupAttempt captures the outcome of one POST attempt. Exactly one
+// of `result` (200) or `tooEarly` (425) is populated; non-recoverable
+// failures bypass this struct and return as a plain error.
+type signupAttempt struct {
+	result     *SignupResult
+	tooEarly   *GrantNotYetObservedError
+	retryAfter time.Duration
+}
+
+func doSignup(ctx context.Context, hc *http.Client, url string, body []byte) (*signupAttempt, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return nil, 0, false, fmt.Errorf("build request: %w", err)
+		return nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, 0, false, fmt.Errorf("post signup: %w", err)
+		return nil, fmt.Errorf("post signup: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -175,30 +210,47 @@ func doSignup(ctx context.Context, hc *http.Client, url string, body []byte) (*S
 			SecretAccessKey         string `json:"secret_access_key"`
 		}
 		if err := json.Unmarshal(respBody, &raw); err != nil {
-			return nil, 0, false, fmt.Errorf("parse signup response: %w", err)
+			return nil, fmt.Errorf("parse signup response: %w", err)
 		}
-		return &SignupResult{
-			StreamID:                common.HexToHash(raw.StreamID),
-			ServerID:                raw.ServerID,
-			EndpointURL:             raw.EndpointURL,
-			ServerDataWalletAddress: common.HexToAddress(raw.ServerDataWalletAddress),
-			Credentials: Credentials{
-				AccessKeyID:     raw.AccessKeyID,
-				SecretAccessKey: raw.SecretAccessKey,
+		return &signupAttempt{
+			result: &SignupResult{
+				StreamID:                common.HexToHash(raw.StreamID),
+				ServerID:                raw.ServerID,
+				EndpointURL:             raw.EndpointURL,
+				ServerDataWalletAddress: common.HexToAddress(raw.ServerDataWalletAddress),
+				Credentials: Credentials{
+					AccessKeyID:     raw.AccessKeyID,
+					SecretAccessKey: raw.SecretAccessKey,
+				},
 			},
-		}, 0, false, nil
+		}, nil
 	case http.StatusTooEarly:
-		// 425 — the gateway hasn't seen the GRANT yet. Retry-After
-		// from the header, fall back to caller's interval.
+		// 425 — gateway hasn't seen the GRANT. Parse the JSON body
+		// for stream_id + server_data_wallet so the caller can do a
+		// first-time grant; fall back to a zero-value tooEarly if
+		// the body is missing/legacy (older gateway version).
 		retryAfter := time.Duration(0)
 		if h := resp.Header.Get("Retry-After"); h != "" {
 			if secs, err := strconv.Atoi(h); err == nil && secs > 0 {
 				retryAfter = time.Duration(secs) * time.Second
 			}
 		}
-		return nil, retryAfter, true, nil
+		var raw struct {
+			Error            string `json:"error"`
+			StreamID         string `json:"stream_id"`
+			ServerDataWallet string `json:"server_data_wallet"`
+		}
+		_ = json.Unmarshal(respBody, &raw)
+		te := &GrantNotYetObservedError{}
+		if raw.StreamID != "" {
+			te.StreamID = common.HexToHash(raw.StreamID)
+		}
+		if raw.ServerDataWallet != "" {
+			te.ServerDataWalletAddress = common.HexToAddress(raw.ServerDataWallet)
+		}
+		return &signupAttempt{tooEarly: te, retryAfter: retryAfter}, nil
 	default:
-		return nil, 0, false, fmt.Errorf("signup failed: %d %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("signup failed: %d %s", resp.StatusCode, string(respBody))
 	}
 }
 
